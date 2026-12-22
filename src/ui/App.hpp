@@ -36,7 +36,7 @@ public:
 private:
     void renderPosTab();
     void renderProductsTab();
-    void renderHistoryPlaceholder();
+    void renderHistoryTab();
     void renderScannerSimulatorWindow();
     void renderDeleteConfirmationModal();
     void renderClearCartModal();
@@ -51,6 +51,12 @@ private:
 
     void refreshProducts();
     void refreshPosSearch();
+    void refreshHistory();
+    void selectHistoryTransaction(std::int64_t txId);
+    void clearHistorySelection();
+    void copyReceiptToClipboard(const core::Transaction& tx);
+    bool exportReceiptToFile(const core::Transaction& tx, std::string& feedbackOut);
+
     void clearPosSearch();
     void resetProductForm();
     void startEditProduct(const core::Product& product);
@@ -85,6 +91,18 @@ private:
     bool openClearCartModal_ = false;
     bool openReceiptModal_ = false;
     std::optional<core::Transaction> lastCompletedTx_;
+    std::string receiptModalFeedback_;
+    bool receiptModalFeedbackError_ = false;
+
+    // State halaman Riwayat Transaksi
+    std::array<char, 32> historyDateFilterBuf_{};
+    std::string activeHistoryDateFilter_;
+    std::vector<core::Transaction> historyTransactions_;
+    std::int64_t historyTotalRevenue_ = 0;
+    std::optional<core::Transaction> selectedHistoryTx_;
+    std::string selectedReceiptText_;
+    std::vector<char> receiptPreviewBuf_;
+    bool historyTabWasActive_ = false;
 
     // State halaman Manajemen Produk
     std::array<char, 128> productSearchBuf_{};

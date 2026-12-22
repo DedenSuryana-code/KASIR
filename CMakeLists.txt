@@ -71,6 +71,7 @@ target_include_directories(sqlite3_lib PUBLIC
 add_library(kasircore_lib STATIC
     src/core/Cart.cpp
     src/core/CheckoutService.cpp
+    src/core/ReceiptFormatter.cpp
     src/database/Database.cpp
     src/database/ProductRepository.cpp
     src/database/TransactionRepository.cpp
@@ -125,6 +126,7 @@ if(KASIRCORE_BUILD_TESTS)
         tests/test_cart.cpp
         tests/test_checkout.cpp
         tests/test_barcode_scanner.cpp
+        tests/test_receipt.cpp
     )
 
     target_link_libraries(kasircore_tests PRIVATE

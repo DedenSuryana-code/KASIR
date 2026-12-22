@@ -1,15 +1,20 @@
 #include "ui/App.hpp"
 
 #include "core/CheckoutService.hpp"
+#include "core/ReceiptFormatter.hpp"
 #include "database/ProductRepository.hpp"
 #include "database/TransactionRepository.hpp"
 #include "ui/Format.hpp"
 
 #include "imgui.h"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <exception>
+#include <filesystem>
 #include <string>
 
 namespace kasircore::ui {
@@ -18,6 +23,29 @@ namespace {
 std::int64_t steadyNowMs() noexcept {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
     return std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+}
+
+std::string todayDateString() {
+    const std::time_t now = std::time(nullptr);
+    const std::tm* localPtr = std::localtime(&now);
+    if (localPtr == nullptr) {
+        return {};
+    }
+    const std::tm localCopy = *localPtr;
+    char buf[16]{};
+    std::strftime(buf, sizeof(buf), "%Y-%m-%d", &localCopy);
+    return std::string(buf);
+}
+
+// Mencegah karakter wildcard LIKE ('%', '_') atau huruf acak pada filter tanggal
+bool isValidDateFilter(const std::string& text) {
+    for (const char ch : text) {
+        const auto uc = static_cast<unsigned char>(ch);
+        if (!std::isdigit(uc) && ch != '-') {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -35,7 +63,6 @@ App::App(
 }
 
 void App::render() {
-    // Jendela utama mengisi penuh area layar aplikasi (edge-to-edge)
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
     ImGui::SetNextWindowSize(viewport->WorkSize);
@@ -60,6 +87,7 @@ void App::render() {
     ImGui::Separator();
 
     bool posTabActiveNow = false;
+    bool historyTabActiveNow = false;
     if (ImGui::BeginTabBar("MainTabs")) {
         if (ImGui::BeginTabItem("Kasir")) {
             posTabActiveNow = true;
@@ -75,18 +103,22 @@ void App::render() {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Riwayat")) {
-            renderHistoryPlaceholder();
+            historyTabActiveNow = true;
+            if (!historyTabWasActive_) {
+                refreshHistory();
+            }
+            renderHistoryTab();
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
     }
     posTabWasActive_ = posTabActiveNow;
+    historyTabWasActive_ = historyTabActiveNow;
 
     renderDeleteConfirmationModal();
     renderClearCartModal();
     renderReceiptSummaryModal();
 
-    // Tampilkan notifikasi singkat di bagian bawah layar
     if (!statusMessage_.empty() && ImGui::GetTime() < statusExpireTime_) {
         const ImVec4 color = statusIsError_
             ? ImVec4(0.96f, 0.42f, 0.42f, 1.00f)
@@ -97,7 +129,6 @@ void App::render() {
 
     ImGui::End();
 
-    // Jendela simulator mengambang (tidak memblokir keranjang maupun shortcut kasir)
     renderScannerSimulatorWindow();
 }
 
@@ -131,7 +162,6 @@ void App::renderPosTab() {
     }
     ImGui::Separator();
 
-    // Input barcode/pencarian dengan fokus otomatis
     if (focusPosInput_) {
         ImGui::SetKeyboardFocusHere();
         focusPosInput_ = false;
@@ -162,7 +192,6 @@ void App::renderPosTab() {
         handlePosSearchSubmit();
     }
 
-    // Kotak hasil pencarian cepat (hanya muncul saat user mengetik kata kunci)
     if (!lastPosSearchQuery_.empty()) {
         if (posSearchResults_.empty()) {
             ImGui::TextColored(
@@ -375,7 +404,6 @@ void App::renderPosTab() {
     const std::string paidPreview = formatRupiah(paidAmount_);
     ImGui::TextDisabled("Terbaca: %s", paidPreview.c_str());
 
-    // Tombol nominal cepat
     ImGui::Spacing();
     ImGui::BeginDisabled(cart_.empty());
     if (ImGui::Button("Uang Pas", ImVec2(172.0f, 34.0f))) {
@@ -454,6 +482,239 @@ void App::renderPosTab() {
     processGlobalBarcodeInput(posInputBusy || paidInputBusy);
 }
 
+void App::renderHistoryTab() {
+    const float availWidth = ImGui::GetContentRegionAvail().x;
+    const float detailPanelWidth = 460.0f;
+    const float listWidth = (availWidth > detailPanelWidth + 320.0f)
+        ? (availWidth - detailPanelWidth - 10.0f)
+        : availWidth;
+    const float panelHeight = -34.0f;
+
+    // ===== PANEL KIRI: Filter Tanggal, Ringkasan Omzet, & Daftar Nota =====
+    ImGui::BeginChild("HistoryListPanel", ImVec2(listWidth, panelHeight), ImGuiChildFlags_Borders);
+
+    ImGui::TextUnformatted("Riwayat Transaksi");
+    ImGui::Separator();
+
+    const float filterInputWidth = std::max(140.0f, ImGui::GetContentRegionAvail().x - 262.0f);
+    ImGui::SetNextItemWidth(filterInputWidth);
+    const bool filterSubmitted = ImGui::InputTextWithHint(
+        "##HistoryDateFilter",
+        "Filter tanggal: YYYY-MM-DD atau YYYY-MM",
+        historyDateFilterBuf_.data(),
+        historyDateFilterBuf_.size(),
+        ImGuiInputTextFlags_EnterReturnsTrue
+    );
+
+    bool triggerFilterRefresh = filterSubmitted;
+    ImGui::SameLine();
+    if (ImGui::Button("Terapkan", ImVec2(84.0f, 0.0f))) {
+        triggerFilterRefresh = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Hari Ini", ImVec2(76.0f, 0.0f))) {
+        copyToBuffer(historyDateFilterBuf_, todayDateString());
+        triggerFilterRefresh = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Semua", ImVec2(-1.0f, 0.0f))) {
+        historyDateFilterBuf_.fill('\0');
+        triggerFilterRefresh = true;
+    }
+
+    if (triggerFilterRefresh) {
+        refreshHistory();
+    }
+
+    // Ringkasan KPI filter saat ini
+    const std::string revenueStr = formatRupiah(historyTotalRevenue_);
+    const std::string filterLabel = activeHistoryDateFilter_.empty()
+        ? "Semua tanggal"
+        : ("Filter: " + activeHistoryDateFilter_);
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("%s  |  %zu nota  |  Omzet: ", filterLabel.c_str(), historyTransactions_.size());
+    ImGui::SameLine(0.0f, 0.0f);
+    ImGui::TextColored(ImVec4(0.45f, 0.90f, 0.62f, 1.00f), "%s", revenueStr.c_str());
+
+    ImGui::SameLine();
+    const float refreshAvail = ImGui::GetContentRegionAvail().x;
+    if (refreshAvail > 88.0f) {
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + refreshAvail - 88.0f);
+    }
+    if (ImGui::Button("Segarkan", ImVec2(88.0f, 0.0f))) {
+        refreshHistory();
+    }
+
+    ImGui::Separator();
+
+    if (historyTransactions_.empty()) {
+        ImGui::Spacing();
+        ImGui::TextDisabled("Belum ada transaksi untuk filter ini.");
+    } else {
+        constexpr ImGuiTableFlags tableFlags =
+            ImGuiTableFlags_Borders |
+            ImGuiTableFlags_RowBg |
+            ImGuiTableFlags_ScrollY |
+            ImGuiTableFlags_Resizable;
+
+        std::optional<std::int64_t> pendingSelectTxId;
+        if (ImGui::BeginTable("HistoryTable", 4, tableFlags, ImVec2(0.0f, 0.0f))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Invoice", ImGuiTableColumnFlags_WidthFixed, 170.0f);
+            ImGui::TableSetupColumn("Waktu", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableSetupColumn("Total", ImGuiTableColumnFlags_WidthFixed, 122.0f);
+            ImGui::TableSetupColumn("Bayar", ImGuiTableColumnFlags_WidthFixed, 122.0f);
+            ImGui::TableHeadersRow();
+
+            for (const auto& tx : historyTransactions_) {
+                ImGui::TableNextRow();
+                ImGui::PushID(static_cast<int>(tx.id));
+
+                const bool isSelected = selectedHistoryTx_.has_value() && selectedHistoryTx_->id == tx.id;
+                ImGui::TableSetColumnIndex(0);
+                if (ImGui::Selectable(
+                        tx.invoiceNumber.c_str(),
+                        isSelected,
+                        ImGuiSelectableFlags_SpanAllColumns)) {
+                    pendingSelectTxId = tx.id;
+                }
+
+                ImGui::TableSetColumnIndex(1);
+                ImGui::TextUnformatted(tx.createdAt.c_str());
+
+                ImGui::TableSetColumnIndex(2);
+                const std::string totalStr = formatRupiah(tx.totalAmount);
+                ImGui::TextUnformatted(totalStr.c_str());
+
+                ImGui::TableSetColumnIndex(3);
+                const std::string paidStr = formatRupiah(tx.paidAmount);
+                ImGui::TextUnformatted(paidStr.c_str());
+
+                ImGui::PopID();
+            }
+
+            ImGui::EndTable();
+        }
+
+        if (pendingSelectTxId.has_value()) {
+            selectHistoryTransaction(*pendingSelectTxId);
+        }
+    }
+
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+
+    // ===== PANEL KANAN: Detail Nota & Pratinjau Struk =====
+    ImGui::BeginChild("HistoryDetailPanel", ImVec2(0.0f, panelHeight), ImGuiChildFlags_Borders);
+
+    ImGui::TextUnformatted("Detail Nota & Struk Belanja");
+    ImGui::Separator();
+
+    if (!selectedHistoryTx_.has_value()) {
+        ImGui::Spacing();
+        ImGui::TextDisabled("Pilih salah satu baris transaksi di sebelah kiri");
+        ImGui::TextDisabled("untuk melihat rincian snapshot barang dan pratinjau struk.");
+        ImGui::EndChild();
+        return;
+    }
+
+    const auto& tx = *selectedHistoryTx_;
+    ImGui::Text("Invoice   : %s", tx.invoiceNumber.c_str());
+    ImGui::Text("Waktu     : %s", tx.createdAt.c_str());
+    const std::string totalStr = formatRupiah(tx.totalAmount);
+    const std::string paidStr = formatRupiah(tx.paidAmount);
+    const std::string changeStr = formatRupiah(tx.changeAmount);
+    ImGui::Text("Total     : %s  |  Bayar: %s", totalStr.c_str(), paidStr.c_str());
+    ImGui::TextColored(ImVec4(0.45f, 0.90f, 0.62f, 1.00f), "Kembalian : %s", changeStr.c_str());
+    ImGui::Spacing();
+
+    if (ImGui::BeginTabBar("HistoryDetailTabs")) {
+        if (ImGui::BeginTabItem("Rincian Item")) {
+            constexpr ImGuiTableFlags itemTableFlags =
+                ImGuiTableFlags_Borders |
+                ImGuiTableFlags_RowBg |
+                ImGuiTableFlags_ScrollY;
+
+            if (ImGui::BeginTable("HistoryItemsTable", 4, itemTableFlags, ImVec2(0.0f, -52.0f))) {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                ImGui::TableSetupColumn("Barang (Snapshot)", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+                ImGui::TableSetupColumn("Harga", ImGuiTableColumnFlags_WidthFixed, 92.0f);
+                ImGui::TableSetupColumn("Qty", ImGuiTableColumnFlags_WidthFixed, 44.0f);
+                ImGui::TableSetupColumn("Subtotal", ImGuiTableColumnFlags_WidthFixed, 100.0f);
+                ImGui::TableHeadersRow();
+
+                for (const auto& item : tx.items) {
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::TextUnformatted(item.nameSnap.c_str());
+                    if (item.productId.has_value()) {
+                        ImGui::TextDisabled("%s", item.barcodeSnap.c_str());
+                    } else {
+                        ImGui::TextDisabled("%s (produk dihapus)", item.barcodeSnap.c_str());
+                    }
+
+                    ImGui::TableSetColumnIndex(1);
+                    const std::string unitStr = formatRupiah(item.unitPriceSnap);
+                    ImGui::TextUnformatted(unitStr.c_str());
+
+                    ImGui::TableSetColumnIndex(2);
+                    ImGui::Text("%lld", static_cast<long long>(item.quantity));
+
+                    ImGui::TableSetColumnIndex(3);
+                    const std::string subStr = formatRupiah(item.subtotal);
+                    ImGui::TextUnformatted(subStr.c_str());
+                }
+
+                ImGui::EndTable();
+            }
+            ImGui::EndTabItem();
+        }
+
+        if (ImGui::BeginTabItem("Pratinjau Struk")) {
+            ImGuiIO& io = ImGui::GetIO();
+            const bool hasMonoFont = io.Fonts->Fonts.Size > 1 && io.Fonts->Fonts[1] != nullptr;
+            if (hasMonoFont) {
+                ImGui::PushFont(io.Fonts->Fonts[1]);
+            }
+
+            if (!receiptPreviewBuf_.empty()) {
+                ImGui::InputTextMultiline(
+                    "##ReceiptPreview",
+                    receiptPreviewBuf_.data(),
+                    receiptPreviewBuf_.size(),
+                    ImVec2(-1.0f, -52.0f),
+                    ImGuiInputTextFlags_ReadOnly
+                );
+            }
+
+            if (hasMonoFont) {
+                ImGui::PopFont();
+            }
+            ImGui::EndTabItem();
+        }
+
+        ImGui::EndTabBar();
+    }
+
+    ImGui::Spacing();
+    const float actionWidth = (ImGui::GetContentRegionAvail().x - 10.0f) * 0.5f;
+    if (ImGui::Button("Salin Struk", ImVec2(actionWidth, 36.0f))) {
+        copyReceiptToClipboard(tx);
+    }
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.56f, 0.34f, 1.00f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.68f, 0.42f, 1.00f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.45f, 0.27f, 1.00f));
+    if (ImGui::Button("Ekspor Struk (.txt)", ImVec2(-1.0f, 36.0f))) {
+        std::string feedback;
+        exportReceiptToFile(tx, feedback);
+    }
+    ImGui::PopStyleColor(3);
+
+    ImGui::EndChild();
+}
+
 void App::renderScannerSimulatorWindow() {
     if (!showSimulator_) {
         return;
@@ -500,7 +761,6 @@ void App::renderScannerSimulatorWindow() {
         }
         ImGui::PopStyleColor(3);
 
-        // Panel hasil deteksi terakhir (real HID maupun simulator)
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextUnformatted("Diagnostik Deteksi Terakhir");
@@ -519,7 +779,6 @@ void App::renderScannerSimulatorWindow() {
             ImGui::Text("Jeda maks terukur : %lld ms", static_cast<long long>(last.maxObservedGapMs));
         }
 
-        // Pilih cepat dari katalog database
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::AlignTextToFramePadding();
@@ -601,8 +860,6 @@ void App::handlePosShortcuts() {
 void App::processGlobalBarcodeInput(bool textInputBusy) {
     const std::int64_t nowMs = steadyNowMs();
 
-    // Saat modal terbuka atau kursor aktif di field teks, biarkan input normal yang bekerja
-    // (saat fokus di kotak barcode, handlePosSearchSubmit() sudah menanganinya agar tidak dobel)
     if (textInputBusy || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) || ImGui::GetIO().WantTextInput) {
         scanner_.reset();
         return;
@@ -687,18 +944,6 @@ void App::handleCheckout() {
     }
 }
 
-void App::renderHistoryPlaceholder() {
-    ImGui::Spacing();
-    ImGui::BeginChild("HistoryPlaceholder", ImVec2(0.0f, -36.0f), ImGuiChildFlags_Borders);
-    ImGui::TextUnformatted("Halaman Riwayat Transaksi & Struk Belanja akan dibangun di Tahap 6.");
-    ImGui::Separator();
-    ImGui::TextDisabled("Jumlah transaksi tersimpan di database: %zu nota.", savedTransactionCount_);
-    if (ImGui::Button("Segarkan Jumlah Nota")) {
-        savedTransactionCount_ = txRepo_.findAll().size();
-    }
-    ImGui::EndChild();
-}
-
 void App::renderProductsTab() {
     const float availWidth = ImGui::GetContentRegionAvail().x;
     const float formWidth = 360.0f;
@@ -707,7 +952,6 @@ void App::renderProductsTab() {
         : availWidth;
     const float panelHeight = -34.0f;
 
-    // ===== PANEL KIRI: Pencarian & Tabel Produk =====
     ImGui::BeginChild("ProductListPanel", ImVec2(listWidth, panelHeight), ImGuiChildFlags_Borders);
 
     ImGui::TextUnformatted("Katalog Produk");
@@ -793,7 +1037,6 @@ void App::renderProductsTab() {
 
     ImGui::SameLine();
 
-    // ===== PANEL KANAN: Form Tambah / Edit Produk =====
     ImGui::BeginChild("ProductFormPanel", ImVec2(0.0f, panelHeight), ImGuiChildFlags_Borders);
 
     if (editingProductId_.has_value()) {
@@ -947,6 +1190,8 @@ void App::renderClearCartModal() {
 
 void App::renderReceiptSummaryModal() {
     if (openReceiptModal_) {
+        receiptModalFeedback_.clear();
+        receiptModalFeedbackError_ = false;
         ImGui::OpenPopup("Transaksi Berhasil");
         openReceiptModal_ = false;
     }
@@ -962,7 +1207,7 @@ void App::renderReceiptSummaryModal() {
             ImGui::Text("Waktu   : %s", tx.createdAt.c_str());
             ImGui::Spacing();
 
-            if (ImGui::BeginTable("ReceiptPreviewTable", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg, ImVec2(420.0f, 0.0f))) {
+            if (ImGui::BeginTable("ReceiptPreviewTable", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg, ImVec2(440.0f, 0.0f))) {
                 ImGui::TableSetupColumn("Barang", ImGuiTableColumnFlags_WidthStretch, 1.0f);
                 ImGui::TableSetupColumn("Qty", ImGuiTableColumnFlags_WidthFixed, 55.0f);
                 ImGui::TableSetupColumn("Subtotal", ImGuiTableColumnFlags_WidthFixed, 120.0f);
@@ -989,18 +1234,40 @@ void App::renderReceiptSummaryModal() {
             ImGui::Text("Bayar     : %s", paidStr.c_str());
             ImGui::TextColored(ImVec4(0.45f, 0.90f, 0.62f, 1.00f),
                                "Kembalian : %s", changeStr.c_str());
-        }
 
-        ImGui::Spacing();
-        ImGui::Separator();
-        ImGui::Spacing();
+            if (!receiptModalFeedback_.empty()) {
+                ImGui::Spacing();
+                const ImVec4 feedbackColor = receiptModalFeedbackError_
+                    ? ImVec4(0.96f, 0.42f, 0.42f, 1.00f)
+                    : ImVec4(0.40f, 0.88f, 0.56f, 1.00f);
+                ImGui::TextColored(feedbackColor, "%s", receiptModalFeedback_.c_str());
+            }
+
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+
+            if (ImGui::Button("Salin Struk", ImVec2(120.0f, 36.0f))) {
+                copyReceiptToClipboard(tx);
+                receiptModalFeedback_ = "Struk disalin ke clipboard.";
+                receiptModalFeedbackError_ = false;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Ekspor (.txt)", ImVec2(125.0f, 36.0f))) {
+                std::string feedback;
+                const bool ok = exportReceiptToFile(tx, feedback);
+                receiptModalFeedback_ = feedback;
+                receiptModalFeedbackError_ = !ok;
+            }
+            ImGui::SameLine();
+        }
 
         const bool closeByKey = !ImGui::IsWindowAppearing() &&
             (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
              ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
              ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
 
-        if (ImGui::Button("Transaksi Baru", ImVec2(180.0f, 36.0f)) || closeByKey) {
+        if (ImGui::Button("Transaksi Baru", ImVec2(175.0f, 36.0f)) || closeByKey) {
             focusPosInput_ = true;
             ImGui::CloseCurrentPopup();
         }
@@ -1025,6 +1292,82 @@ void App::refreshPosSearch() {
         return;
     }
     posSearchResults_ = productRepo_.search(lastPosSearchQuery_);
+}
+
+void App::refreshHistory() {
+    const std::string filter = bufferToTrimmedString(historyDateFilterBuf_);
+    if (!isValidDateFilter(filter)) {
+        showStatus("Format tanggal hanya boleh berisi angka dan tanda '-' (contoh: 2026-12-22).", true);
+        return;
+    }
+
+    activeHistoryDateFilter_ = filter;
+    if (activeHistoryDateFilter_.empty()) {
+        historyTransactions_ = txRepo_.findAll();
+        savedTransactionCount_ = historyTransactions_.size();
+    } else {
+        historyTransactions_ = txRepo_.findByDate(activeHistoryDateFilter_);
+        savedTransactionCount_ = txRepo_.findAll().size();
+    }
+
+    historyTotalRevenue_ = 0;
+    for (const auto& tx : historyTransactions_) {
+        historyTotalRevenue_ += tx.totalAmount;
+    }
+
+    if (selectedHistoryTx_.has_value()) {
+        const std::int64_t selectedId = selectedHistoryTx_->id;
+        const bool stillPresent = std::any_of(
+            historyTransactions_.begin(),
+            historyTransactions_.end(),
+            [selectedId](const core::Transaction& tx) { return tx.id == selectedId; }
+        );
+        if (!stillPresent) {
+            clearHistorySelection();
+        }
+    }
+}
+
+void App::selectHistoryTransaction(std::int64_t txId) {
+    try {
+        auto loaded = txRepo_.findById(txId);
+        if (!loaded.has_value()) {
+            clearHistorySelection();
+            showStatus("Data transaksi tidak ditemukan di database.", true);
+            return;
+        }
+        selectedHistoryTx_ = std::move(loaded);
+        selectedReceiptText_ = core::formatReceiptText(*selectedHistoryTx_);
+        receiptPreviewBuf_.assign(selectedReceiptText_.begin(), selectedReceiptText_.end());
+        receiptPreviewBuf_.push_back('\0');
+    } catch (const std::exception& e) {
+        showStatus(e.what(), true);
+    }
+}
+
+void App::clearHistorySelection() {
+    selectedHistoryTx_.reset();
+    selectedReceiptText_.clear();
+    receiptPreviewBuf_.clear();
+}
+
+void App::copyReceiptToClipboard(const core::Transaction& tx) {
+    const std::string text = core::formatReceiptText(tx);
+    ImGui::SetClipboardText(text.c_str());
+    showStatus("Struk " + tx.invoiceNumber + " disalin ke clipboard.", false);
+}
+
+bool App::exportReceiptToFile(const core::Transaction& tx, std::string& feedbackOut) {
+    try {
+        const std::filesystem::path savedPath = core::saveReceiptToFile(tx, "receipts");
+        feedbackOut = "Tersimpan: " + savedPath.string();
+        showStatus("Struk diekspor ke '" + savedPath.string() + "'.", false);
+        return true;
+    } catch (const std::exception& e) {
+        feedbackOut = std::string("Gagal ekspor: ") + e.what();
+        showStatus(feedbackOut, true);
+        return false;
+    }
 }
 
 void App::clearPosSearch() {

@@ -60,11 +60,20 @@ int main() {
         ImGui::CreateContext();
         ImGuiIO& io = ImGui::GetIO();
 
-        // Gunakan font Segoe UI bawaan Windows jika tersedia agar teks jauh lebih tajam
+        // Font utama: Segoe UI jika tersedia, atau font default Dear ImGui
         std::error_code ec;
         const std::filesystem::path winFont = "C:/Windows/Fonts/segoeui.ttf";
         if (std::filesystem::exists(winFont, ec) && !ec) {
             io.Fonts->AddFontFromFileTTF(winFont.string().c_str(), 18.0f);
+        } else {
+            io.Fonts->AddFontDefault();
+        }
+
+        // Font kedua (index 1): Consolas monospace agar kolom pratinjau struk lurus rapi
+        ec.clear();
+        const std::filesystem::path monoFont = "C:/Windows/Fonts/consola.ttf";
+        if (std::filesystem::exists(monoFont, ec) && !ec) {
+            io.Fonts->AddFontFromFileTTF(monoFont.string().c_str(), 15.0f);
         }
 
         kasircore::ui::applyTheme();
