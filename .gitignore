@@ -1,0 +1,21 @@
+# Folder hasil build & library hasil FetchContent
+build/
+out/
+cmake-build-*/
+
+# File database lokal & file sementara SQLite
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+
+# File struk uji coba lokal
+receipts/
+
+# Pengaturan pribadi VS Code
+.vscode/*
+!.vscode/extensions.json
+
+# File sistem Windows
+Thumbs.db
+Desktop.ini
