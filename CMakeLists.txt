@@ -12,7 +12,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 include(FetchContent)
 
-# 1. Unduh GLFW otomatis ke dalam folder build/ (terisolasi per proyek)
+# 1. Unduh GLFW otomatis ke dalam folder build/ (via Git)
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -24,7 +24,7 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE
 )
 
-# 2. Unduh Dear ImGui otomatis ke dalam folder build/
+# 2. Unduh Dear ImGui otomatis ke dalam folder build/ (via Git)
 FetchContent_Declare(
     imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
@@ -34,7 +34,7 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(glfw imgui)
 
-# 3. Gabungkan file sumber Dear ImGui menjadi library statis untuk proyek ini
+# 3. Gabungkan file sumber Dear ImGui menjadi library statis
 add_library(imgui_lib STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
@@ -56,7 +56,16 @@ target_link_libraries(imgui_lib PUBLIC
     OpenGL::GL
 )
 
-# 4. Target utama aplikasi KasirCore
+# 4. Kompilasi SQLite3 dari folder third_party/sqlite menjadi library statis
+add_library(sqlite3_lib STATIC
+    third_party/sqlite/sqlite3.c
+)
+
+target_include_directories(sqlite3_lib PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite
+)
+
+# 5. Target utama aplikasi KasirCore
 add_executable(${PROJECT_NAME}
     src/main.cpp
 )
@@ -67,6 +76,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
     imgui_lib
+    sqlite3_lib
 )
 
 # Warning ketat hanya untuk kode buatan kita sendiri

@@ -4,6 +4,7 @@
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
+#include "sqlite3.h"
 
 static void glfw_error_callback(int error, const char* description) {
     std::fprintf(stderr, "GLFW Error %d: %s\n", error, description);
@@ -54,6 +55,7 @@ int main() {
         ImGui::Separator();
         ImGui::Text("Versi Dear ImGui : %s", IMGUI_VERSION);
         ImGui::Text("Standar C++      : %ld", __cplusplus);
+        ImGui::Text("Versi SQLite3    : %s", sqlite3_libversion());
         ImGui::Spacing();
 
         if (ImGui::Button("Klik Uji Coba")) {
