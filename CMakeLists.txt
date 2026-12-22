@@ -10,6 +10,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+option(KASIRCORE_BUILD_TESTS "Build KasirCore unit tests" ON)
+
 include(FetchContent)
 
 # 1. Unduh GLFW otomatis ke dalam folder build/ (via Git)
@@ -65,26 +67,74 @@ target_include_directories(sqlite3_lib PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite
 )
 
-# 5. Target utama aplikasi KasirCore
-add_executable(${PROJECT_NAME}
-    src/main.cpp
+# BARU: 5. Library inti KasirCore (tanpa GUI, dipakai bersama aplikasi & unit test)
+add_library(kasircore_lib STATIC
+    src/core/Cart.cpp
+    src/core/CheckoutService.cpp
     src/database/Database.cpp
     src/database/ProductRepository.cpp
     src/database/TransactionRepository.cpp
 )
 
-target_include_directories(${PROJECT_NAME} PRIVATE
+target_include_directories(kasircore_lib PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-target_link_libraries(${PROJECT_NAME} PRIVATE
-    imgui_lib
+target_link_libraries(kasircore_lib PUBLIC
     sqlite3_lib
 )
 
-# Warning ketat hanya untuk kode buatan kita sendiri
+if(MSVC)
+    target_compile_options(kasircore_lib PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(kasircore_lib PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# 6. Target utama aplikasi KasirCore
+add_executable(${PROJECT_NAME}
+    src/main.cpp
+)
+
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    kasircore_lib
+    imgui_lib
+)
+
 if(MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE /W4 /permissive-)
 else()
     target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# BARU: 7. Unit test headless menggunakan Catch2
+if(KASIRCORE_BUILD_TESTS)
+    FetchContent_Declare(
+        catch2
+        GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+        GIT_TAG v3.7.1
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(catch2)
+
+    enable_testing()
+
+    add_executable(kasircore_tests
+        tests/test_cart.cpp
+        tests/test_checkout.cpp
+    )
+
+    target_link_libraries(kasircore_tests PRIVATE
+        kasircore_lib
+        Catch2::Catch2WithMain
+    )
+
+    if(MSVC)
+        target_compile_options(kasircore_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(kasircore_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+
+    list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
+    include(Catch)
+    catch_discover_tests(kasircore_tests)
 endif()
