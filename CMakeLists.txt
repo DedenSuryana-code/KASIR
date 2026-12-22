@@ -70,6 +70,7 @@ add_executable(${PROJECT_NAME}
     src/main.cpp
     src/database/Database.cpp
     src/database/ProductRepository.cpp
+    src/database/TransactionRepository.cpp
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE
