@@ -74,6 +74,7 @@ add_library(kasircore_lib STATIC
     src/database/Database.cpp
     src/database/ProductRepository.cpp
     src/database/TransactionRepository.cpp
+    src/hardware/BarcodeScanner.cpp
 )
 
 target_include_directories(kasircore_lib PUBLIC
@@ -123,6 +124,7 @@ if(KASIRCORE_BUILD_TESTS)
     add_executable(kasircore_tests
         tests/test_cart.cpp
         tests/test_checkout.cpp
+        tests/test_barcode_scanner.cpp
     )
 
     target_link_libraries(kasircore_tests PRIVATE

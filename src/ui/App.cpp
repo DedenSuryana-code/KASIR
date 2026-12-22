@@ -7,11 +7,20 @@
 
 #include "imgui.h"
 
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <string>
 
 namespace kasircore::ui {
+namespace {
+
+std::int64_t steadyNowMs() noexcept {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+}
+
+} // namespace
 
 App::App(
     database::ProductRepository& productRepo,
@@ -87,6 +96,9 @@ void App::render() {
     }
 
     ImGui::End();
+
+    // Jendela simulator mengambang (tidak memblokir keranjang maupun shortcut kasir)
+    renderScannerSimulatorWindow();
 }
 
 void App::renderPosTab() {
@@ -100,7 +112,23 @@ void App::renderPosTab() {
     // ===== PANEL KIRI: Pencarian Barcode/Produk & Keranjang Belanja =====
     ImGui::BeginChild("PosLeftPanel", ImVec2(leftWidth, panelHeight), ImGuiChildFlags_Borders);
 
+    ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Scan Barcode / Cari Produk");
+    ImGui::SameLine();
+    const float simBtnWidth = 152.0f;
+    const float simAvail = ImGui::GetContentRegionAvail().x;
+    if (simAvail > simBtnWidth) {
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + simAvail - simBtnWidth);
+    }
+    if (ImGui::Button(showSimulator_ ? "Tutup Simulator" : "Simulator Scanner", ImVec2(simBtnWidth, 0.0f))) {
+        showSimulator_ = !showSimulator_;
+        if (showSimulator_) {
+            simCatalog_ = productRepo_.findAll();
+            if (simBarcodeBuf_[0] == '\0' && !simCatalog_.empty()) {
+                copyToBuffer(simBarcodeBuf_, simCatalog_.front().barcode);
+            }
+        }
+    }
     ImGui::Separator();
 
     // Input barcode/pencarian dengan fokus otomatis
@@ -117,9 +145,8 @@ void App::renderPosTab() {
         posSearchBuf_.size(),
         ImGuiInputTextFlags_EnterReturnsTrue
     );
+    const bool posInputBusy = ImGui::IsItemActive() || submitted;
 
-    // Karena flag EnterReturnsTrue hanya mengembalikan true saat Enter ditekan,
-    // kita bandingkan teks terkini secara manual agar filter langsung aktif tiap ketikan.
     const std::string currentQuery = bufferToTrimmedString(posSearchBuf_);
     if (currentQuery != lastPosSearchQuery_) {
         lastPosSearchQuery_ = currentQuery;
@@ -201,7 +228,6 @@ void App::renderPosTab() {
     ImGui::Text("Keranjang Belanja (%lld pcs)", static_cast<long long>(cart_.totalQuantity()));
     ImGui::Separator();
 
-    // Tunda perubahan keranjang sampai loop tabel selesai agar tidak merusak iterator
     enum class CartActionKind { None, Increment, Decrement, Remove };
     struct PendingCartAction {
         CartActionKind kind = CartActionKind::None;
@@ -216,7 +242,7 @@ void App::renderPosTab() {
         ImGui::BeginChild("EmptyCartHint", ImVec2(0.0f, cartTableHeight), ImGuiChildFlags_None);
         ImGui::Spacing();
         ImGui::TextDisabled("Keranjang masih kosong.");
-        ImGui::TextDisabled("Scan barcode atau ketik nama produk di atas untuk mulai transaksi.");
+        ImGui::TextDisabled("Scan barcode (dengan atau tanpa fokus kotak input) atau ketik nama produk.");
         ImGui::EndChild();
     } else {
         constexpr ImGuiTableFlags cartFlags =
@@ -279,7 +305,6 @@ void App::renderPosTab() {
         }
     }
 
-    // Terapkan aksi keranjang di luar loop tabel (aman dari iterator invalidation)
     if (pendingAction.kind != CartActionKind::None) {
         try {
             if (pendingAction.kind == CartActionKind::Increment) {
@@ -332,7 +357,6 @@ void App::renderPosTab() {
     ImGui::SetNextItemWidth(-1.0f);
     const std::int64_t paidStep = 1000;
     const std::int64_t paidFastStep = 10000;
-    // Tanpa EnterReturnsTrue agar nominal bayar dan kembalian langsung terhitung saat diketik
     ImGui::InputScalar(
         "##PosPaidAmount",
         ImGuiDataType_S64,
@@ -343,6 +367,7 @@ void App::renderPosTab() {
     );
     const bool paidSubmittedByEnter = ImGui::IsItemDeactivatedAfterEdit() &&
         (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
+    const bool paidInputBusy = ImGui::IsItemActive() || paidSubmittedByEnter;
 
     if (paidAmount_ < 0) {
         paidAmount_ = 0;
@@ -382,7 +407,6 @@ void App::renderPosTab() {
     ImGui::Separator();
     ImGui::Spacing();
 
-    // Kalkulasi kembalian real-time
     const std::int64_t change = paidAmount_ - total;
     ImGui::TextUnformatted("Kembalian");
     ImGui::SetWindowFontScale(1.45f);
@@ -426,12 +450,127 @@ void App::renderPosTab() {
         handleCheckout();
     }
 
-    // Dijalankan di akhir agar F9 membaca nominal paidAmount_ paling mutakhir
     handlePosShortcuts();
+    processGlobalBarcodeInput(posInputBusy || paidInputBusy);
+}
+
+void App::renderScannerSimulatorWindow() {
+    if (!showSimulator_) {
+        return;
+    }
+
+    ImGui::SetNextWindowSize(ImVec2(450.0f, 440.0f), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Simulator Barcode Scanner (HID)", &showSimulator_)) {
+        ImGui::TextDisabled("Uji logika BarcodeScanner (batas jeda <= %lld ms + Enter).",
+                            static_cast<long long>(scanner_.config().maxInterKeyGapMs));
+        ImGui::Separator();
+
+        ImGui::TextUnformatted("Barcode yang disimulasikan");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputTextWithHint(
+            "##SimBarcode",
+            "Contoh: 8991002101015",
+            simBarcodeBuf_.data(),
+            simBarcodeBuf_.size()
+        );
+
+        ImGui::Spacing();
+        ImGui::SliderInt("Jeda Antar Karakter (ms)", &simIntervalMs_, 5, 200);
+        const float presetWidth = (ImGui::GetContentRegionAvail().x - 10.0f) * 0.5f;
+        if (ImGui::Button("Preset: 15 ms (Scanner)", ImVec2(presetWidth, 0.0f))) {
+            simIntervalMs_ = 15;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Preset: 120 ms (Manusia)", ImVec2(-1.0f, 0.0f))) {
+            simIntervalMs_ = 120;
+        }
+
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.56f, 0.34f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.68f, 0.42f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.45f, 0.27f, 1.00f));
+        if (ImGui::Button("Kirim Simulasi Burst + Enter", ImVec2(-1.0f, 36.0f))) {
+            const std::string simCode = bufferToTrimmedString(simBarcodeBuf_);
+            const auto res = scanner_.simulateBurst(simCode, static_cast<std::int64_t>(simIntervalMs_));
+            if (res.accepted) {
+                handleScannedBarcode(res.value, "Simulator HID");
+            } else {
+                showStatus(res.reason, true);
+            }
+        }
+        ImGui::PopStyleColor(3);
+
+        // Panel hasil deteksi terakhir (real HID maupun simulator)
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::TextUnformatted("Diagnostik Deteksi Terakhir");
+        const auto& last = scanner_.lastAttempt();
+        if (last.reason.empty()) {
+            ImGui::TextDisabled("Belum ada percobaan scan.");
+        } else {
+            const ImVec4 badgeColor = last.accepted
+                ? ImVec4(0.40f, 0.88f, 0.56f, 1.00f)
+                : ImVec4(0.96f, 0.42f, 0.42f, 1.00f);
+            ImGui::TextColored(badgeColor, "%s", last.accepted ? "STATUS: DITERIMA" : "STATUS: DITOLAK");
+            ImGui::TextWrapped("Pesan : %s", last.reason.c_str());
+            if (!last.value.empty()) {
+                ImGui::Text("Nilai : %s", last.value.c_str());
+            }
+            ImGui::Text("Jeda maks terukur : %lld ms", static_cast<long long>(last.maxObservedGapMs));
+        }
+
+        // Pilih cepat dari katalog database
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Pilih Cepat Produk Katalog");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Segarkan")) {
+            simCatalog_ = productRepo_.findAll();
+        }
+
+        if (ImGui::BeginTable("SimCatalogTable", 3,
+                              ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
+                              ImVec2(0.0f, 130.0f))) {
+            ImGui::TableSetupColumn("Produk", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableSetupColumn("Stok", ImGuiTableColumnFlags_WidthFixed, 50.0f);
+            ImGui::TableSetupColumn("Aksi", ImGuiTableColumnFlags_WidthFixed, 72.0f);
+
+            for (const auto& product : simCatalog_) {
+                ImGui::TableNextRow();
+                ImGui::PushID(static_cast<int>(product.id));
+
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextUnformatted(product.name.c_str());
+                ImGui::TextDisabled("%s", product.barcode.c_str());
+
+                ImGui::TableSetColumnIndex(1);
+                ImGui::Text("%lld", static_cast<long long>(product.stock));
+
+                ImGui::TableSetColumnIndex(2);
+                if (ImGui::Button("Scan", ImVec2(-1.0f, 0.0f))) {
+                    copyToBuffer(simBarcodeBuf_, product.barcode);
+                    const auto res = scanner_.simulateBurst(
+                        product.barcode,
+                        static_cast<std::int64_t>(simIntervalMs_)
+                    );
+                    if (res.accepted) {
+                        handleScannedBarcode(res.value, "Simulator HID");
+                    } else {
+                        showStatus(res.reason, true);
+                    }
+                }
+
+                ImGui::PopID();
+            }
+
+            ImGui::EndTable();
+        }
+    }
+    ImGui::End();
 }
 
 void App::handlePosShortcuts() {
-    // Jangan tangkap shortcut saat ada modal popup terbuka di atas layar
     if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
         return;
     }
@@ -459,19 +598,45 @@ void App::handlePosShortcuts() {
     }
 }
 
+void App::processGlobalBarcodeInput(bool textInputBusy) {
+    const std::int64_t nowMs = steadyNowMs();
+
+    // Saat modal terbuka atau kursor aktif di field teks, biarkan input normal yang bekerja
+    // (saat fokus di kotak barcode, handlePosSearchSubmit() sudah menanganinya agar tidak dobel)
+    if (textInputBusy || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) || ImGui::GetIO().WantTextInput) {
+        scanner_.reset();
+        return;
+    }
+
+    ImGuiIO& io = ImGui::GetIO();
+    for (int i = 0; i < io.InputQueueCharacters.Size; ++i) {
+        const ImWchar ch = io.InputQueueCharacters[i];
+        if (static_cast<unsigned int>(ch) >= 1u && static_cast<unsigned int>(ch) <= 127u) {
+            scanner_.feedChar(static_cast<char>(ch), nowMs);
+        }
+    }
+
+    if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
+        if (const auto code = scanner_.feedEnter(nowMs)) {
+            handleScannedBarcode(*code, "HID Global");
+        }
+    } else {
+        scanner_.tick(nowMs);
+    }
+}
+
 void App::handlePosSearchSubmit() {
     const std::string query = bufferToTrimmedString(posSearchBuf_);
     if (query.empty()) {
         return;
     }
 
-    // 1. Prioritaskan pencarian eksak berdasarkan barcode (jalur tercepat scanner)
     if (const auto exactMatch = productRepo_.findByBarcode(query)) {
         addProductToCart(*exactMatch);
         return;
     }
 
-    // 2. Fallback: pencarian parsial nama/kode
     refreshPosSearch();
     if (posSearchResults_.size() == 1) {
         addProductToCart(posSearchResults_.front());
@@ -485,11 +650,20 @@ void App::handlePosSearchSubmit() {
     }
 }
 
-void App::addProductToCart(const core::Product& product) {
+void App::handleScannedBarcode(const std::string& barcode, const std::string& source) {
+    if (const auto found = productRepo_.findByBarcode(barcode)) {
+        addProductToCart(*found, source);
+    } else {
+        showStatus("[" + source + "] Barcode '" + barcode + "' tidak terdaftar di katalog.", true);
+    }
+}
+
+void App::addProductToCart(const core::Product& product, const std::string& sourceLabel) {
     try {
         cart_.addProduct(product, 1);
         clearPosSearch();
-        showStatus("Ditambahkan: " + product.name + " (" + formatRupiah(product.price) + ")", false);
+        const std::string prefix = sourceLabel.empty() ? "" : ("[" + sourceLabel + "] ");
+        showStatus(prefix + "Ditambahkan: " + product.name + " (" + formatRupiah(product.price) + ")", false);
     } catch (const std::exception& e) {
         showStatus(e.what(), true);
     }
@@ -839,6 +1013,9 @@ void App::renderReceiptSummaryModal() {
 void App::refreshProducts() {
     const std::string keyword = bufferToTrimmedString(productSearchBuf_);
     products_ = productRepo_.search(keyword);
+    if (showSimulator_) {
+        simCatalog_ = productRepo_.findAll();
+    }
     refreshPosSearch();
 }
 

@@ -10,6 +10,7 @@
 #include "core/Cart.hpp"
 #include "core/Product.hpp"
 #include "core/Transaction.hpp"
+#include "hardware/BarcodeScanner.hpp"
 
 namespace kasircore::core {
 class CheckoutService;
@@ -36,14 +37,17 @@ private:
     void renderPosTab();
     void renderProductsTab();
     void renderHistoryPlaceholder();
+    void renderScannerSimulatorWindow();
     void renderDeleteConfirmationModal();
     void renderClearCartModal();
     void renderReceiptSummaryModal();
 
     void handlePosShortcuts();
+    void processGlobalBarcodeInput(bool textInputBusy);
     void handlePosSearchSubmit();
+    void handleScannedBarcode(const std::string& barcode, const std::string& source);
     void handleCheckout();
-    void addProductToCart(const core::Product& product);
+    void addProductToCart(const core::Product& product, const std::string& sourceLabel = "");
 
     void refreshProducts();
     void refreshPosSearch();
@@ -58,6 +62,7 @@ private:
     core::CheckoutService& checkoutService_;
 
     core::Cart cart_;
+    hardware::BarcodeScanner scanner_;
     std::vector<core::Product> products_;
     std::size_t savedTransactionCount_ = 0;
 
@@ -69,6 +74,12 @@ private:
     bool posTabWasActive_ = false;
     bool focusPosInput_ = false;
     bool focusPaidInput_ = false;
+
+    // State jendela Simulator Scanner Barcode HID
+    bool showSimulator_ = false;
+    std::array<char, 64> simBarcodeBuf_{};
+    int simIntervalMs_ = 15;
+    std::vector<core::Product> simCatalog_;
 
     // State modal konfirmasi kosongkan keranjang & ringkasan transaksi
     bool openClearCartModal_ = false;
