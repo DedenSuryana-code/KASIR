@@ -68,6 +68,7 @@ target_include_directories(sqlite3_lib PUBLIC
 # 5. Target utama aplikasi KasirCore
 add_executable(${PROJECT_NAME}
     src/main.cpp
+    src/database/Database.cpp
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE
