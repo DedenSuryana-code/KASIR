@@ -69,6 +69,7 @@ target_include_directories(sqlite3_lib PUBLIC
 add_executable(${PROJECT_NAME}
     src/main.cpp
     src/database/Database.cpp
+    src/database/ProductRepository.cpp
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE
