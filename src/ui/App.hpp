@@ -9,6 +9,7 @@
 
 #include "core/Cart.hpp"
 #include "core/Product.hpp"
+#include "core/Transaction.hpp"
 
 namespace kasircore::core {
 class CheckoutService;
@@ -32,12 +33,21 @@ public:
     void render();
 
 private:
-    void renderPosPlaceholder();
+    void renderPosTab();
     void renderProductsTab();
     void renderHistoryPlaceholder();
     void renderDeleteConfirmationModal();
+    void renderClearCartModal();
+    void renderReceiptSummaryModal();
+
+    void handlePosShortcuts();
+    void handlePosSearchSubmit();
+    void handleCheckout();
+    void addProductToCart(const core::Product& product);
 
     void refreshProducts();
+    void refreshPosSearch();
+    void clearPosSearch();
     void resetProductForm();
     void startEditProduct(const core::Product& product);
     void submitProductForm();
@@ -51,6 +61,20 @@ private:
     std::vector<core::Product> products_;
     std::size_t savedTransactionCount_ = 0;
 
+    // State halaman Kasir Utama
+    std::array<char, 128> posSearchBuf_{};
+    std::string lastPosSearchQuery_;
+    std::vector<core::Product> posSearchResults_;
+    std::int64_t paidAmount_ = 0;
+    bool posTabWasActive_ = false;
+    bool focusPosInput_ = false;
+    bool focusPaidInput_ = false;
+
+    // State modal konfirmasi kosongkan keranjang & ringkasan transaksi
+    bool openClearCartModal_ = false;
+    bool openReceiptModal_ = false;
+    std::optional<core::Transaction> lastCompletedTx_;
+
     // State halaman Manajemen Produk
     std::array<char, 128> productSearchBuf_{};
     std::optional<std::int64_t> editingProductId_;
@@ -59,7 +83,7 @@ private:
     std::int64_t formPrice_ = 0;
     std::int64_t formStock_ = 0;
 
-    // State modal konfirmasi hapus
+    // State modal konfirmasi hapus produk
     std::optional<std::int64_t> pendingDeleteId_;
     std::string pendingDeleteName_;
     bool openDeleteModal_ = false;
