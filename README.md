@@ -1,6 +1,6 @@
 # KasirCore
 
-[![CI](https://github.com/<USERNAME>/KasirCore/actions/workflows/ci.yml/badge.svg)](https://github.com/DedenSuryana-code/KASIR/actions/workflows/ci.yml)
+[![CI](https://github.com/DedenSuryana-code/KASIR/actions/workflows/ci.yml/badge.svg)](https://github.com/DedenSuryana-code/KASIR/actions/workflows/ci.yml)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)
 ![SQLite3](https://img.shields.io/badge/SQLite-Embedded-003B57.svg)
 ![Dear%20ImGui](https://img.shields.io/badge/GUI-Dear%20ImGui%20%2B%20GLFW-orange.svg)
