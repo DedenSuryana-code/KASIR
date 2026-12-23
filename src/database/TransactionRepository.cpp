@@ -1,12 +1,11 @@
 #include "database/TransactionRepository.hpp"
 
 #include "database/Database.hpp"
+#include "database/SqliteHelpers.hpp"
 
 #include <sqlite3.h>
 
-#include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -14,16 +13,6 @@
 
 namespace kasircore::database {
 namespace {
-
-struct StmtDeleter {
-    void operator()(sqlite3_stmt* stmt) const noexcept {
-        if (stmt != nullptr) {
-            sqlite3_finalize(stmt);
-        }
-    }
-};
-
-using StmtPtr = std::unique_ptr<sqlite3_stmt, StmtDeleter>;
 
 // RAII guard untuk transaksi SQLite: otomatis ROLLBACK jika belum di-commit
 class TransactionGuard {
@@ -54,36 +43,6 @@ private:
     Database& db_;
     bool committed_ = false;
 };
-
-StmtPtr prepareStatement(sqlite3* db, const char* sql) {
-    sqlite3_stmt* rawStmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &rawStmt, nullptr) != SQLITE_OK) {
-        throw std::runtime_error(std::string("Gagal menyiapkan query SQLite: ") + sqlite3_errmsg(db));
-    }
-    return StmtPtr(rawStmt);
-}
-
-void bindText(sqlite3* db, sqlite3_stmt* stmt, int index, const std::string& value) {
-    const int rc = sqlite3_bind_text(
-        stmt,
-        index,
-        value.c_str(),
-        static_cast<int>(value.size()),
-        SQLITE_STATIC
-    );
-    if (rc != SQLITE_OK) {
-        throw std::runtime_error(std::string("Gagal mengikat parameter teks: ") + sqlite3_errmsg(db));
-    }
-}
-
-std::string readText(sqlite3_stmt* stmt, int column) {
-    const unsigned char* raw = sqlite3_column_text(stmt, column);
-    if (raw == nullptr) {
-        return {};
-    }
-    const int bytes = sqlite3_column_bytes(stmt, column);
-    return std::string(reinterpret_cast<const char*>(raw), static_cast<std::size_t>(bytes));
-}
 
 core::Transaction mapRowToTransaction(sqlite3_stmt* stmt) {
     core::Transaction tx;
@@ -129,11 +88,8 @@ std::int64_t TransactionRepository::create(const core::Transaction& transaction)
     }
 
     sqlite3* rawDb = db_.handle();
-
-    // Mulai transaksi atomik; otomatis ROLLBACK jika ada throw sebelum guard.commit()
     TransactionGuard guard(db_);
 
-    // 1. Simpan header transaksi
     constexpr const char* insertTxSql =
         "INSERT INTO transactions (invoice_number, total_amount, paid_amount, change_amount) "
         "VALUES (?, ?, ?, ?);";
@@ -155,7 +111,6 @@ std::int64_t TransactionRepository::create(const core::Transaction& transaction)
         txId = sqlite3_last_insert_rowid(rawDb);
     }
 
-    // 2. Siapkan statement untuk rincian item dan pemotongan stok (dipakai berulang di loop)
     constexpr const char* insertItemSql =
         "INSERT INTO transaction_items "
         "(transaction_id, product_id, barcode_snap, name_snap, unit_price_snap, quantity, subtotal) "
@@ -174,7 +129,6 @@ std::int64_t TransactionRepository::create(const core::Transaction& transaction)
             throw std::runtime_error("Kuantitas barang '" + item.nameSnap + "' harus lebih dari 0.");
         }
 
-        // Reset sebelum dipakai ulang pada iterasi berikutnya
         sqlite3_reset(itemStmt.get());
         sqlite3_clear_bindings(itemStmt.get());
 
@@ -194,7 +148,6 @@ std::int64_t TransactionRepository::create(const core::Transaction& transaction)
             throw std::runtime_error(std::string("Gagal menyimpan item transaksi: ") + sqlite3_errmsg(rawDb));
         }
 
-        // 3. Potong stok hanya jika item terhubung ke produk di katalog
         if (item.productId.has_value()) {
             sqlite3_reset(stockStmt.get());
             sqlite3_clear_bindings(stockStmt.get());
@@ -214,7 +167,6 @@ std::int64_t TransactionRepository::create(const core::Transaction& transaction)
         }
     }
 
-    // Semua berhasil: simpan permanen seluruh perubahan
     guard.commit();
     return txId;
 }
